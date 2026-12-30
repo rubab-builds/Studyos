@@ -1,0 +1,6 @@
+{
+  "name": "StudyOS",
+  "description": "Personal AI-powered academic study workspace with document library, RAG search, multi-provider AI, local LLM support, notes, flashcards, quizzes, and workspaces.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
