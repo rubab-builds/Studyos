@@ -19,11 +19,28 @@ import type {
   StudyMode,
   Workspace,
 } from '../types.ts';
+import { getLocalDocumentBlobUrl, localBackend } from './localBackend.ts';
 
 const BACKEND_URL_STORAGE_KEY = 'studyos_backend_url';
 
 let inMemoryAccessToken = '';
 let apiBaseUrl = resolveInitialBackendUrl();
+let browserOnlyMode = false;
+
+export function isBrowserOnlyMode(): boolean {
+  return browserOnlyMode;
+}
+
+export function setBrowserOnlyMode(enabled: boolean): void {
+  browserOnlyMode = enabled;
+}
+
+export async function resolveDocumentFileUrl(docId: string): Promise<string> {
+  if (browserOnlyMode) {
+    return (await getLocalDocumentBlobUrl(docId)) || '';
+  }
+  return apiUrl(`/api/documents/${docId}/file`);
+}
 
 function resolveInitialBackendUrl(): string {
   const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
@@ -112,30 +129,50 @@ export function formatRelativeDate(iso: string): string {
 }
 
 export const api = {
-  async checkBackend(): Promise<{ reachable: boolean; tokenRequired: boolean }> {
+  async checkBackend(): Promise<{ reachable: boolean; tokenRequired: boolean; browserOnly: boolean }> {
     try {
-      const res = await fetch(apiUrl('/api/access/status'), { headers: authHeaders() });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(apiUrl('/api/access/status'), {
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
       const contentType = res.headers.get('content-type') || '';
       if (!res.ok || !contentType.includes('application/json')) {
-        return { reachable: false, tokenRequired: false };
+        browserOnlyMode = true;
+        return { reachable: false, tokenRequired: false, browserOnly: true };
       }
       const data = (await res.json()) as { tokenRequired?: boolean };
-      return { reachable: true, tokenRequired: Boolean(data.tokenRequired) };
+      browserOnlyMode = false;
+      return { reachable: true, tokenRequired: Boolean(data.tokenRequired), browserOnly: false };
     } catch {
-      return { reachable: false, tokenRequired: false };
+      browserOnlyMode = true;
+      return { reachable: false, tokenRequired: false, browserOnly: true };
     }
   },
-  accessStatus: () => request<{ tokenRequired: boolean }>('/api/access/status'),
-  overview: () => request<OverviewData>('/api/study/overview'),
+  accessStatus: () =>
+    browserOnlyMode
+      ? Promise.resolve({ tokenRequired: false })
+      : request<{ tokenRequired: boolean }>('/api/access/status'),
+  overview: () =>
+    browserOnlyMode ? Promise.resolve(localBackend.overview()) : request<OverviewData>('/api/study/overview'),
 
   // Folders
-  listFolders: () => request<FolderItem[]>('/api/documents/folders'),
+  listFolders: () =>
+    browserOnlyMode ? Promise.resolve(localBackend.listFolders()) : request<FolderItem[]>('/api/documents/folders'),
   createFolder: (name: string) =>
-    request<FolderItem>('/api/documents/folders', { method: 'POST', body: JSON.stringify({ name }) }),
-  deleteFolder: (id: string) => request<{ ok: boolean }>(`/api/documents/folders/${id}`, { method: 'DELETE' }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createFolder(name))
+      : request<FolderItem>('/api/documents/folders', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteFolder: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteFolder(id))
+      : request<{ ok: boolean }>(`/api/documents/folders/${id}`, { method: 'DELETE' }),
 
   // Documents
   listDocuments: (params?: { q?: string; subject?: string; workspaceId?: string }) => {
+    if (browserOnlyMode) return Promise.resolve(localBackend.listDocuments(params));
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.subject) sp.set('subject', params.subject);
@@ -144,20 +181,34 @@ export const api = {
     return request<StudyDocument[]>(`/api/documents${qs ? `?${qs}` : ''}`);
   },
   getDocument: (id: string) =>
-    request<{ document: StudyDocument; chunks: DocumentChunk[] }>(`/api/documents/${id}`),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.getDocument(id))
+      : request<{ document: StudyDocument; chunks: DocumentChunk[] }>(`/api/documents/${id}`),
   updateDocument: (
     id: string,
     body: { displayName?: string; subject?: string; workspaceId?: string | null; tags?: string[] }
-  ) => request<StudyDocument>(`/api/documents/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteDocument: (id: string) => request<{ ok: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
+  ) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateDocument(id, body))
+      : request<StudyDocument>(`/api/documents/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteDocument: (id: string) =>
+    browserOnlyMode
+      ? localBackend.deleteDocument(id)
+      : request<{ ok: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
   reindexDocument: (id: string) =>
-    request<{ ok: boolean }>(`/api/documents/${id}/reindex`, { method: 'POST' }),
+    browserOnlyMode
+      ? localBackend.reindexDocument(id)
+      : request<{ ok: boolean }>(`/api/documents/${id}/reindex`, { method: 'POST' }),
 
   async uploadFileSmart(
     file: File,
     opts: { subject: string; workspaceId?: string | null; tags?: string[] },
     onProgress?: (percent: number, label: string) => void
   ): Promise<{ document: StudyDocument; duplicate: boolean }> {
+    if (browserOnlyMode) {
+      return localBackend.uploadFileSmart(file, opts, onProgress);
+    }
+
     const CHUNK_THRESHOLD = 6 * 1024 * 1024;
     const CHUNK_SIZE = 4 * 1024 * 1024;
 
@@ -181,7 +232,6 @@ export const api = {
       return { document: res.documents[0], duplicate: res.duplicates.length > 0 };
     }
 
-    // Chunked resumable upload for large academic PDFs / slide decks
     const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
     onProgress?.(5, 'Initializing upload');
     const init = await request<{ sessionId: string }>('/api/documents/upload-init', {
@@ -224,6 +274,7 @@ export const api = {
 
   // Conversations & Streaming Chat
   listConversations: (params?: { q?: string; workspaceId?: string }) => {
+    if (browserOnlyMode) return Promise.resolve(localBackend.listConversations(params));
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.workspaceId) sp.set('workspaceId', params.workspaceId);
@@ -231,13 +282,21 @@ export const api = {
     return request<Conversation[]>(`/api/chat/conversations${qs ? `?${qs}` : ''}`);
   },
   createConversation: (body?: Partial<Conversation>) =>
-    request<Conversation>('/api/chat/conversations', { method: 'POST', body: JSON.stringify(body ?? {}) }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createConversation(body))
+      : request<Conversation>('/api/chat/conversations', { method: 'POST', body: JSON.stringify(body ?? {}) }),
   getConversation: (id: string) =>
-    request<{ conversation: Conversation; messages: ChatMessage[] }>(`/api/chat/conversations/${id}`),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.getConversation(id))
+      : request<{ conversation: Conversation; messages: ChatMessage[] }>(`/api/chat/conversations/${id}`),
   updateConversation: (id: string, body: Partial<Conversation>) =>
-    request<Conversation>(`/api/chat/conversations/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateConversation(id, body))
+      : request<Conversation>(`/api/chat/conversations/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteConversation: (id: string) =>
-    request<{ ok: boolean }>(`/api/chat/conversations/${id}`, { method: 'DELETE' }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteConversation(id))
+      : request<{ ok: boolean }>(`/api/chat/conversations/${id}`, { method: 'DELETE' }),
 
   async streamChat(
     payload: {
@@ -273,6 +332,10 @@ export const api = {
     },
     signal?: AbortSignal
   ): Promise<void> {
+    if (browserOnlyMode) {
+      return localBackend.streamChat(payload, handlers, signal);
+    }
+
     const res = await fetch(apiUrl('/api/chat/stream'), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -328,28 +391,46 @@ export const api = {
 
   // Workspaces
   listWorkspaces: (q?: string) =>
-    request<Workspace[]>(`/api/study/workspaces${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.listWorkspaces(q))
+      : request<Workspace[]>(`/api/study/workspaces${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   createWorkspace: (body: { title: string; description?: string; subject?: string }) =>
-    request<Workspace>('/api/study/workspaces', { method: 'POST', body: JSON.stringify(body) }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createWorkspace(body))
+      : request<Workspace>('/api/study/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   updateWorkspace: (id: string, body: { title?: string; description?: string; subject?: string }) =>
-    request<{ ok: boolean }>(`/api/study/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteWorkspace: (id: string) => request<{ ok: boolean }>(`/api/study/workspaces/${id}`, { method: 'DELETE' }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateWorkspace(id, body))
+      : request<{ ok: boolean }>(`/api/study/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteWorkspace: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteWorkspace(id))
+      : request<{ ok: boolean }>(`/api/study/workspaces/${id}`, { method: 'DELETE' }),
 
   // Bookmarks
   listBookmarks: (workspaceId?: string) =>
-    request<BookmarkItem[]>(
-      `/api/study/bookmarks${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''}`
-    ),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.listBookmarks(workspaceId))
+      : request<BookmarkItem[]>(
+          `/api/study/bookmarks${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''}`
+        ),
   createBookmark: (body: {
     workspaceId?: string | null;
     targetType: BookmarkItem['targetType'];
     targetId: string;
     label: string;
-  }) => request<BookmarkItem>('/api/study/bookmarks', { method: 'POST', body: JSON.stringify(body) }),
-  deleteBookmark: (id: string) => request<{ ok: boolean }>(`/api/study/bookmarks/${id}`, { method: 'DELETE' }),
+  }) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createBookmark(body))
+      : request<BookmarkItem>('/api/study/bookmarks', { method: 'POST', body: JSON.stringify(body) }),
+  deleteBookmark: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteBookmark(id))
+      : request<{ ok: boolean }>(`/api/study/bookmarks/${id}`, { method: 'DELETE' }),
 
   // Notes
   listNotes: (params?: { q?: string; subject?: string; workspaceId?: string }) => {
+    if (browserOnlyMode) return Promise.resolve(localBackend.listNotes(params));
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.subject) sp.set('subject', params.subject);
@@ -366,15 +447,25 @@ export const api = {
     sourcePage?: number | null;
     sourceConversationId?: string | null;
     tags?: string[];
-  }) => request<NoteItem>('/api/study/notes', { method: 'POST', body: JSON.stringify(body) }),
+  }) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createNote(body))
+      : request<NoteItem>('/api/study/notes', { method: 'POST', body: JSON.stringify(body) }),
   updateNote: (
     id: string,
     body: { title?: string; content?: string; subject?: string; workspaceId?: string | null; tags?: string[] }
-  ) => request<{ ok: boolean; updatedAt: string }>(`/api/study/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNote: (id: string) => request<{ ok: boolean }>(`/api/study/notes/${id}`, { method: 'DELETE' }),
+  ) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateNote(id, body))
+      : request<{ ok: boolean; updatedAt: string }>(`/api/study/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteNote: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteNote(id))
+      : request<{ ok: boolean }>(`/api/study/notes/${id}`, { method: 'DELETE' }),
 
   // Flashcards
   listFlashcards: (params?: { deck?: string; workspaceId?: string; status?: string }) => {
+    if (browserOnlyMode) return Promise.resolve(localBackend.listFlashcards(params));
     const sp = new URLSearchParams();
     if (params?.deck) sp.set('deck', params.deck);
     if (params?.workspaceId) sp.set('workspaceId', params.workspaceId);
@@ -389,7 +480,10 @@ export const api = {
     deckName?: string;
     workspaceId?: string | null;
     sourceDocumentId?: string | null;
-  }) => request<FlashcardItem>('/api/study/flashcards', { method: 'POST', body: JSON.stringify(body) }),
+  }) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.createFlashcard(body))
+      : request<FlashcardItem>('/api/study/flashcards', { method: 'POST', body: JSON.stringify(body) }),
   generateFlashcards: (body: {
     topic?: string;
     documentId?: string | null;
@@ -399,59 +493,103 @@ export const api = {
     subject?: string;
     count?: number;
   }) =>
-    request<{ flashcards: FlashcardItem[] }>('/api/study/flashcards/generate', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    browserOnlyMode
+      ? localBackend.generateFlashcards(body)
+      : request<{ flashcards: FlashcardItem[] }>('/api/study/flashcards/generate', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
   updateFlashcard: (
     id: string,
     body: { status?: 'new' | 'review' | 'understood'; front?: string; back?: string; markReviewed?: boolean }
-  ) => request<{ ok: boolean }>(`/api/study/flashcards/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteFlashcard: (id: string) => request<{ ok: boolean }>(`/api/study/flashcards/${id}`, { method: 'DELETE' }),
+  ) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateFlashcard(id, body))
+      : request<{ ok: boolean }>(`/api/study/flashcards/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteFlashcard: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteFlashcard(id))
+      : request<{ ok: boolean }>(`/api/study/flashcards/${id}`, { method: 'DELETE' }),
 
   // Quizzes
-  listQuizzes: () => request<QuizItem[]>('/api/study/quizzes'),
+  listQuizzes: () =>
+    browserOnlyMode ? Promise.resolve(localBackend.listQuizzes()) : request<QuizItem[]>('/api/study/quizzes'),
   generateQuiz: (body: {
     topic?: string;
     documentId?: string | null;
     workspaceId?: string | null;
     subject?: string;
     count?: number;
-  }) => request<QuizItem>('/api/study/quizzes/generate', { method: 'POST', body: JSON.stringify(body) }),
+  }) =>
+    browserOnlyMode
+      ? localBackend.generateQuiz(body)
+      : request<QuizItem>('/api/study/quizzes/generate', { method: 'POST', body: JSON.stringify(body) }),
   submitQuizAttempt: (id: string, answers: Record<string, number>) =>
-    request<{ id: string; score: number; total: number; completedAt: string }>(
-      `/api/study/quizzes/${id}/attempt`,
-      { method: 'POST', body: JSON.stringify({ answers }) }
-    ),
-  deleteQuiz: (id: string) => request<{ ok: boolean }>(`/api/study/quizzes/${id}`, { method: 'DELETE' }),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.submitQuizAttempt(id, answers))
+      : request<{ id: string; score: number; total: number; completedAt: string }>(
+          `/api/study/quizzes/${id}/attempt`,
+          { method: 'POST', body: JSON.stringify({ answers }) }
+        ),
+  deleteQuiz: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteQuiz(id))
+      : request<{ ok: boolean }>(`/api/study/quizzes/${id}`, { method: 'DELETE' }),
 
   // History
   listHistory: (params?: { q?: string; type?: string }) => {
+    if (browserOnlyMode) return Promise.resolve(localBackend.listHistory(params));
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
     if (params?.type) sp.set('type', params.type);
     const qs = sp.toString();
     return request<HistoryEvent[]>(`/api/study/history${qs ? `?${qs}` : ''}`);
   },
-  deleteHistoryItem: (id: string) => request<{ ok: boolean }>(`/api/study/history/${id}`, { method: 'DELETE' }),
-  clearHistory: () => request<{ ok: boolean }>('/api/study/history', { method: 'DELETE' }),
+  deleteHistoryItem: (id: string) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.deleteHistoryItem(id))
+      : request<{ ok: boolean }>(`/api/study/history/${id}`, { method: 'DELETE' }),
+  clearHistory: () =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.clearHistory())
+      : request<{ ok: boolean }>('/api/study/history', { method: 'DELETE' }),
 
   // Settings & Providers
-  getSettings: () => request<AppSettings>('/api/settings'),
+  getSettings: () =>
+    browserOnlyMode ? Promise.resolve(localBackend.getSettings()) : request<AppSettings>('/api/settings'),
   updateSettings: (body: Partial<AppSettings>) =>
-    request<{ ok: boolean }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
-  listProviders: () => request<AIProviderInfo[]>('/api/settings/providers'),
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateSettings(body))
+      : request<{ ok: boolean }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
+  listProviders: () =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.listProviders())
+      : request<AIProviderInfo[]>('/api/settings/providers'),
   updateProvider: (
     id: string,
     body: { enabled?: boolean; baseUrl?: string; apiKey?: string; removeApiKey?: boolean; selectedModel?: string }
-  ) => request<AIProviderInfo>(`/api/settings/providers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  ) =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.updateProvider(id, body))
+      : request<AIProviderInfo>(`/api/settings/providers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   testProvider: (id: string) =>
-    request<{ ok: boolean; message: string; provider: AIProviderInfo }>(`/api/settings/providers/${id}/test`, {
-      method: 'POST',
-    }),
-  getStorageStats: () => request<StorageStats>('/api/settings/storage'),
-  reindexAll: () => request<{ ok: boolean; queued: number }>('/api/settings/reindex-all', { method: 'POST' }),
+    browserOnlyMode
+      ? localBackend.testProvider(id)
+      : request<{ ok: boolean; message: string; provider: AIProviderInfo }>(`/api/settings/providers/${id}/test`, {
+          method: 'POST',
+        }),
+  getStorageStats: () =>
+    browserOnlyMode
+      ? Promise.resolve(localBackend.getStorageStats())
+      : request<StorageStats>('/api/settings/storage'),
+  reindexAll: () =>
+    browserOnlyMode
+      ? localBackend.reindexAll()
+      : request<{ ok: boolean; queued: number }>('/api/settings/reindex-all', { method: 'POST' }),
   async exportBackup(): Promise<void> {
+    if (browserOnlyMode) {
+      return localBackend.exportBackup();
+    }
     const res = await fetch(apiUrl('/api/settings/backup/export'), { headers: authHeaders() });
     if (!res.ok) throw new Error('Backup export failed.');
     const blob = await res.blob();
@@ -465,10 +603,15 @@ export const api = {
     URL.revokeObjectURL(url);
   },
   async restoreBackup(file: File): Promise<{ ok: boolean; restoredDocuments: number }> {
+    if (browserOnlyMode) {
+      return localBackend.restoreBackup(file);
+    }
     const form = new FormData();
     form.append('file', file);
     return request('/api/settings/backup/restore', { method: 'POST', body: form });
   },
   deleteAllData: () =>
-    request<{ ok: boolean }>('/api/settings/data/all?confirm=DELETE_ALL_DATA', { method: 'DELETE' }),
+    browserOnlyMode
+      ? localBackend.deleteAllData()
+      : request<{ ok: boolean }>('/api/settings/data/all?confirm=DELETE_ALL_DATA', { method: 'DELETE' }),
 };

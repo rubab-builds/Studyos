@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw, Server, Trash2, Upload } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
-import { api, formatBytes } from '../lib/api.ts';
+import { api, formatBytes, getBackendUrl, setBackendUrl } from '../lib/api.ts';
 import type { AIProviderInfo, AppSettings, StorageStats } from '../types.ts';
 
 interface SettingsViewProps {
   settings: AppSettings;
   providers: AIProviderInfo[];
+  browserOnlyMode?: boolean;
   onSettingsChanged: (next: AppSettings) => void;
   onProvidersChanged: () => void;
+  onBackendChanged?: () => void;
   onNotify: (msg: string, tone?: 'default' | 'error' | 'success') => void;
 }
 
@@ -213,14 +215,17 @@ function ProviderEditorCard({
 export function SettingsView({
   settings,
   providers,
+  browserOnlyMode = false,
   onSettingsChanged,
   onProvidersChanged,
+  onBackendChanged,
   onNotify,
 }: SettingsViewProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [processingDraft, setProcessingDraft] = useState(settings.processing);
+  const [remoteUrlDraft, setRemoteUrlDraft] = useState(() => getBackendUrl());
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -408,7 +413,9 @@ export function SettingsView({
         <div className="space-y-6">
           <div className="space-y-4">
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Personal API keys are encrypted on the backend with AES-256-GCM before being saved to SQLite, are never returned to the browser, and are excluded from backup archives.
+              {browserOnlyMode
+                ? 'Browser-only mode: your API keys are stored locally in this browser (localStorage), are never included in backup archives, and requests go directly to your chosen provider.'
+                : 'Personal API keys are encrypted on the backend with AES-256-GCM before being saved to SQLite, are never returned to the browser, and are excluded from backup archives.'}
             </p>
             {cloudProviders.map((provider) => (
               <ProviderEditorCard
@@ -592,7 +599,7 @@ export function SettingsView({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-6 border-b border-neutral-200 dark:border-[#1E242C]">
             <div>
               <div className="text-lg font-semibold tabular-nums">{storage ? formatBytes(storage.databaseBytes) : '—'}</div>
-              <div className="text-xs text-neutral-500">SQLite database</div>
+              <div className="text-xs text-neutral-500">{browserOnlyMode ? 'Browser storage' : 'SQLite database'}</div>
             </div>
             <div>
               <div className="text-lg font-semibold tabular-nums">{storage ? formatBytes(storage.documentsBytes) : '—'}</div>
@@ -644,6 +651,33 @@ export function SettingsView({
           <p className="text-xs text-neutral-500">
             Backup archives contain documents, notes, conversations, workspaces, flashcards, quizzes, and non-secret settings. API credentials are never exported.
           </p>
+
+          <div className="pt-6 border-t border-neutral-200 dark:border-[#1E242C] space-y-2 max-w-md">
+            <h2 className="text-sm font-semibold">Optional remote backend server</h2>
+            <p className="text-xs text-neutral-500">
+              StudyOS currently runs in {browserOnlyMode ? 'standalone browser mode' : 'connected server mode'}. Optionally connect a self-hosted backend URL later.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="url"
+                value={remoteUrlDraft}
+                onChange={(e) => setRemoteUrlDraft(e.target.value)}
+                placeholder="https://your-backend.example.com"
+                className="flex-1 min-w-0 min-h-[40px] px-3 text-xs rounded-lg border border-neutral-200 dark:border-[#262D37] bg-transparent font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setBackendUrl(remoteUrlDraft);
+                  onBackendChanged?.();
+                  onNotify(remoteUrlDraft.trim() ? 'Checking backend URL...' : 'Switched to local mode.', 'default');
+                }}
+                className="min-h-[40px] px-3 text-xs font-medium rounded-lg border border-neutral-200 dark:border-[#2A313C]"
+              >
+                {remoteUrlDraft.trim() ? 'Connect' : 'Use Local'}
+              </button>
+            </div>
+          </div>
 
           <div className="pt-6 border-t border-neutral-200 dark:border-[#1E242C] space-y-2">
             <h2 className="text-sm font-semibold text-red-600 dark:text-red-400">Danger zone</h2>

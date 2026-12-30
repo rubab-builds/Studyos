@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
-import { api, apiUrl, formatBytes, formatRelativeDate } from '../lib/api.ts';
+import { api, formatBytes, formatRelativeDate, resolveDocumentFileUrl } from '../lib/api.ts';
 import type { DocumentChunk, FolderItem, StudyDocument, Workspace } from '../types.ts';
 
 interface LibraryViewProps {
@@ -57,6 +57,7 @@ export function LibraryView({
   const [newFolderName, setNewFolderName] = useState('');
 
   const [previewDoc, setPreviewDoc] = useState<StudyDocument | null>(null);
+  const [previewFileUrl, setPreviewFileUrl] = useState<string>('');
   const [previewChunks, setPreviewChunks] = useState<DocumentChunk[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewTab, setPreviewTab] = useState<'sections' | 'original'>('sections');
@@ -110,6 +111,10 @@ export function LibraryView({
         const res = await api.getDocument(docId);
         setPreviewDoc(res.document);
         setPreviewChunks(res.chunks);
+        setPreviewFileUrl('');
+        resolveDocumentFileUrl(res.document.id)
+          .then(setPreviewFileUrl)
+          .catch(() => setPreviewFileUrl(''));
         setRenameDraft(res.document.displayName);
         setTagsDraft(res.document.tags.join(', '));
         setSubjectDraft(res.document.subject);
@@ -675,15 +680,17 @@ export function LibraryView({
                     >
                       Ask AI About Document
                     </button>
-                    <a
-                      href={apiUrl(`/api/documents/${previewDoc.id}/file`)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border border-neutral-200 dark:border-[#2A313C] text-neutral-700 dark:text-neutral-200"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Open Original</span>
-                    </a>
+                    {previewFileUrl && (
+                      <a
+                        href={previewFileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border border-neutral-200 dark:border-[#2A313C] text-neutral-700 dark:text-neutral-200"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Open Original</span>
+                      </a>
+                    )}
                   </div>
                 </div>
 
@@ -714,15 +721,19 @@ export function LibraryView({
                 </div>
 
                 {previewTab === 'original' ? (
-                  previewDoc.mimeType.startsWith('image/') ? (
+                  !previewFileUrl ? (
+                    <div className="py-8 text-center text-sm text-neutral-500">
+                      Original file preview is unavailable for this document.
+                    </div>
+                  ) : previewDoc.mimeType.startsWith('image/') ? (
                     <img
-                      src={apiUrl(`/api/documents/${previewDoc.id}/file`)}
+                      src={previewFileUrl}
                       alt={previewDoc.displayName}
                       className="max-w-full rounded-lg border border-neutral-200 dark:border-[#242B35]"
                     />
                   ) : previewDoc.mimeType === 'application/pdf' ? (
                     <iframe
-                      src={apiUrl(`/api/documents/${previewDoc.id}/file`)}
+                      src={previewFileUrl}
                       title={previewDoc.displayName}
                       className="w-full h-[65vh] rounded-lg border border-neutral-200 dark:border-[#242B35] bg-white"
                     />
