@@ -433,6 +433,7 @@ export default function App() {
             onSettingsChanged={setSettings}
             onProvidersChanged={() => {
               api.listProviders().then(setProviders).catch(() => {});
+              api.getSettings().then(setSettings).catch(() => {});
             }}
             onBackendChanged={async () => {
               const res = await api.checkBackend();

@@ -674,16 +674,42 @@ function toPublicProvider(rec: LocalProviderRecord, keys: Record<string, string>
 function resolveProvider(state: LocalState, requestedProviderId?: string, requestedModelId?: string) {
   const keys = readApiKeys();
   const id = requestedProviderId || state.settings.defaultProviderId || 'gemini';
-  const rec = state.providers.find((p) => p.id === id) ?? state.providers[0];
+  let rec = state.providers.find((p) => p.id === id) ?? state.providers[0];
   if (!rec) throw new Error('No AI provider configured.');
-  const apiKey = (keys[rec.id] || '').trim();
+
+  let apiKey = (keys[rec.id] || '').trim();
+  let fellBack = false;
+
+  // Never silently fall back from a local provider to cloud.
+  // For cloud providers, if the requested one has no key yet, automatically use another keyed cloud provider (e.g., OpenRouter).
   if (!rec.isLocal && !apiKey) {
-    throw new Error(`Add your ${rec.name} API key in Settings → Cloud AI to use AI chat and generators.`);
+    const defaultRec = state.providers.find((p) => p.id === state.settings.defaultProviderId);
+    const defaultKey = defaultRec && !defaultRec.isLocal ? (keys[defaultRec.id] || '').trim() : '';
+    if (defaultRec && defaultKey) {
+      rec = defaultRec;
+      apiKey = defaultKey;
+      fellBack = true;
+    } else {
+      const keyed = state.providers.find((p) => !p.isLocal && Boolean((keys[p.id] || '').trim()));
+      if (keyed) {
+        rec = keyed;
+        apiKey = (keys[keyed.id] || '').trim();
+        fellBack = true;
+      }
+    }
+  }
+
+  if (!rec.isLocal && !apiKey) {
+    throw new Error(`Add an API key (e.g. OpenRouter, OpenAI, Anthropic, or Gemini) in Settings → Cloud AI.`);
   }
   if ((rec.isLocal || rec.kind === 'custom') && !rec.baseUrl.trim()) {
     throw new Error(`Configure a Server / Base URL for ${rec.name} in Settings.`);
   }
-  const model = (requestedModelId || rec.selectedModel || state.settings.defaultModelId || '').trim();
+  const model = (
+    fellBack
+      ? rec.selectedModel || rec.models[0]?.id || ''
+      : requestedModelId || rec.selectedModel || rec.models[0]?.id || state.settings.defaultModelId || ''
+  ).trim();
   if (!model) {
     throw new Error(`Select or enter a model ID for ${rec.name} in Settings.`);
   }
@@ -1719,10 +1745,25 @@ export const localBackend = {
       delete keys[id];
       rec.lastStatus = 'unconfigured';
       rec.lastError = null;
+      if (state.settings.defaultProviderId === id) {
+        const nextKeyed = state.providers.find((p) => p.id !== id && !p.isLocal && Boolean((keys[p.id] || '').trim()));
+        if (nextKeyed) {
+          state.settings.defaultProviderId = nextKeyed.id;
+          state.settings.defaultModelId = nextKeyed.selectedModel || nextKeyed.models[0]?.id || '';
+        }
+      }
     } else if (body.apiKey && body.apiKey.trim()) {
       keys[id] = body.apiKey.trim();
+      rec.enabled = true;
       rec.lastStatus = 'ready';
       rec.lastError = null;
+      // Automatically make this the default provider if the current default has no key saved
+      const currentDefaultKey = (keys[state.settings.defaultProviderId] || '').trim();
+      if (!rec.isLocal && (!currentDefaultKey || state.settings.defaultProviderId === id)) {
+        state.settings.defaultProviderId = rec.id;
+        state.settings.defaultModelId = rec.selectedModel || rec.models[0]?.id || '';
+        state.settings.inferenceMode = 'cloud';
+      }
     }
     rec.updatedAt = nowIso();
     writeApiKeys(keys);

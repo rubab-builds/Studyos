@@ -79,8 +79,14 @@ export function AssistantView({
   const [studyMode, setStudyMode] = useState<StudyMode>('general');
   const [knowledgeSource, setKnowledgeSource] = useState<KnowledgeSource>('hybrid');
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('intermediate');
-  const [selectedProviderId, setSelectedProviderId] = useState('gemini');
-  const [selectedModelId, setSelectedModelId] = useState('gemini-helium');
+  const [selectedProviderId, setSelectedProviderId] = useState(() => {
+    const ready = providers.find((p) => p.enabled && p.hasKey) ?? providers.find((p) => p.hasKey) ?? providers[0];
+    return ready?.id || 'gemini';
+  });
+  const [selectedModelId, setSelectedModelId] = useState(() => {
+    const ready = providers.find((p) => p.enabled && p.hasKey) ?? providers.find((p) => p.hasKey) ?? providers[0];
+    return ready?.selectedModel || ready?.models[0]?.id || '';
+  });
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
 
@@ -118,12 +124,17 @@ export function AssistantView({
   }, [loadConversations, convSearch]);
 
   useEffect(() => {
-    if (providers.length && !providers.some((p) => p.id === selectedProviderId)) {
-      const firstReady = providers.find((p) => p.enabled && (p.hasKey || p.isLocal)) ?? providers[0];
-      setSelectedProviderId(firstReady.id);
-      setSelectedModelId(firstReady.selectedModel || firstReady.models[0]?.id || '');
+    if (!providers.length) return;
+    const current = providers.find((p) => p.id === selectedProviderId);
+    const hasKeyedCloud = providers.find((p) => p.enabled && p.hasKey) ?? providers.find((p) => p.hasKey);
+    if (!current || (!current.isLocal && !current.hasKey && hasKeyedCloud)) {
+      const next = hasKeyedCloud ?? providers.find((p) => p.enabled && p.isLocal) ?? providers[0];
+      setSelectedProviderId(next.id);
+      setSelectedModelId(next.selectedModel || next.models[0]?.id || '');
+    } else if (current && !selectedModelId) {
+      setSelectedModelId(current.selectedModel || current.models[0]?.id || '');
     }
-  }, [providers, selectedProviderId]);
+  }, [providers, selectedProviderId, selectedModelId]);
 
   const openConversation = useCallback(
     async (convId: string) => {
