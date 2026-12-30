@@ -21,9 +21,27 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '15mb' }));
 
   // Basic security headers (avoid X-Frame-Options so preview iframe functions smoothly)
-  app.use((_req, res, next) => {
+  const allowedOrigins = new Set(
+    (process.env.STUDYOS_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const origin = req.header('origin');
+    if (origin && allowedOrigins.has(origin.replace(/\/+$/, ''))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-StudyOS-Token');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     next();
   });
 

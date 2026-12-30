@@ -20,7 +20,42 @@ import type {
   Workspace,
 } from '../types.ts';
 
+const BACKEND_URL_STORAGE_KEY = 'studyos_backend_url';
+
 let inMemoryAccessToken = '';
+let apiBaseUrl = resolveInitialBackendUrl();
+
+function resolveInitialBackendUrl(): string {
+  const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  try {
+    const saved = window.localStorage.getItem(BACKEND_URL_STORAGE_KEY)?.trim();
+    if (saved) return saved.replace(/\/+$/, '');
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+export function getBackendUrl(): string {
+  return apiBaseUrl;
+}
+
+export function setBackendUrl(url: string): void {
+  const cleaned = url.trim().replace(/\/+$/, '');
+  apiBaseUrl = cleaned;
+  try {
+    if (cleaned) window.localStorage.setItem(BACKEND_URL_STORAGE_KEY, cleaned);
+    else window.localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function apiUrl(path: string): string {
+  if (!path.startsWith('/')) path = `/${path}`;
+  return apiBaseUrl ? `${apiBaseUrl}${path}` : path;
+}
 
 export function setAccessToken(token: string) {
   inMemoryAccessToken = token.trim();
@@ -41,7 +76,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
       : (init.headers as Record<string, string>)
   );
 
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(apiUrl(url), { ...init, headers });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -77,6 +112,19 @@ export function formatRelativeDate(iso: string): string {
 }
 
 export const api = {
+  async checkBackend(): Promise<{ reachable: boolean; tokenRequired: boolean }> {
+    try {
+      const res = await fetch(apiUrl('/api/access/status'), { headers: authHeaders() });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        return { reachable: false, tokenRequired: false };
+      }
+      const data = (await res.json()) as { tokenRequired?: boolean };
+      return { reachable: true, tokenRequired: Boolean(data.tokenRequired) };
+    } catch {
+      return { reachable: false, tokenRequired: false };
+    }
+  },
   accessStatus: () => request<{ tokenRequired: boolean }>('/api/access/status'),
   overview: () => request<OverviewData>('/api/study/overview'),
 
@@ -225,7 +273,7 @@ export const api = {
     },
     signal?: AbortSignal
   ): Promise<void> {
-    const res = await fetch('/api/chat/stream', {
+    const res = await fetch(apiUrl('/api/chat/stream'), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
@@ -404,7 +452,7 @@ export const api = {
   getStorageStats: () => request<StorageStats>('/api/settings/storage'),
   reindexAll: () => request<{ ok: boolean; queued: number }>('/api/settings/reindex-all', { method: 'POST' }),
   async exportBackup(): Promise<void> {
-    const res = await fetch('/api/settings/backup/export', { headers: authHeaders() });
+    const res = await fetch(apiUrl('/api/settings/backup/export'), { headers: authHeaders() });
     if (!res.ok) throw new Error('Backup export failed.');
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

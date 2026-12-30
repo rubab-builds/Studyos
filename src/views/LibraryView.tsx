@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
-import { api, formatBytes, formatRelativeDate } from '../lib/api.ts';
+import { api, apiUrl, formatBytes, formatRelativeDate } from '../lib/api.ts';
 import type { DocumentChunk, FolderItem, StudyDocument, Workspace } from '../types.ts';
 
 interface LibraryViewProps {
@@ -676,7 +676,7 @@ export function LibraryView({
                       Ask AI About Document
                     </button>
                     <a
-                      href={`/api/documents/${previewDoc.id}/file`}
+                      href={apiUrl(`/api/documents/${previewDoc.id}/file`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border border-neutral-200 dark:border-[#2A313C] text-neutral-700 dark:text-neutral-200"
@@ -716,13 +716,13 @@ export function LibraryView({
                 {previewTab === 'original' ? (
                   previewDoc.mimeType.startsWith('image/') ? (
                     <img
-                      src={`/api/documents/${previewDoc.id}/file`}
+                      src={apiUrl(`/api/documents/${previewDoc.id}/file`)}
                       alt={previewDoc.displayName}
                       className="max-w-full rounded-lg border border-neutral-200 dark:border-[#242B35]"
                     />
                   ) : previewDoc.mimeType === 'application/pdf' ? (
                     <iframe
-                      src={`/api/documents/${previewDoc.id}/file`}
+                      src={apiUrl(`/api/documents/${previewDoc.id}/file`)}
                       title={previewDoc.displayName}
                       className="w-full h-[65vh] rounded-lg border border-neutral-200 dark:border-[#242B35] bg-white"
                     />

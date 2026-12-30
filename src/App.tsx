@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ToastHost, type ToastItem } from './components/ToastHost.tsx';
-import { api, setAccessToken } from './lib/api.ts';
+import { api, getBackendUrl, setAccessToken, setBackendUrl } from './lib/api.ts';
 import type { AIProviderInfo, AppSettings, NavSection, StudyMode } from './types.ts';
 import { AssistantView } from './views/AssistantView.tsx';
 import { FlashcardsView } from './views/FlashcardsView.tsx';
@@ -71,6 +71,10 @@ export default function App() {
   const [providers, setProviders] = useState<AIProviderInfo[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  // Static host (e.g., GitHub Pages) backend connector state
+  const [backendUnreachable, setBackendUnreachable] = useState(false);
+  const [backendUrlDraft, setBackendUrlDraft] = useState(() => getBackendUrl());
+
   // Optional remote access token prompt (only rendered when server sets STUDYOS_ACCESS_TOKEN)
   const [tokenRequired, setTokenRequired] = useState(false);
   const [tokenUnlocked, setTokenUnlocked] = useState(true);
@@ -105,6 +109,7 @@ export default function App() {
       setSettings(s);
       setProviders(p);
       setTokenUnlocked(true);
+      setBackendUnreachable(false);
       return true;
     } catch (err) {
       if (err instanceof Error && err.message.toLowerCase().includes('access token')) {
@@ -116,19 +121,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api
-      .accessStatus()
-      .then((res) => {
-        if (res.tokenRequired) {
-          setTokenRequired(true);
-          setTokenUnlocked(false);
-        } else {
-          void loadBootData();
-        }
-      })
-      .catch(() => {
+    api.checkBackend().then((res) => {
+      if (!res.reachable) {
+        setBackendUnreachable(true);
+        return;
+      }
+      setBackendUnreachable(false);
+      if (res.tokenRequired) {
+        setTokenRequired(true);
+        setTokenUnlocked(false);
+      } else {
         void loadBootData();
-      });
+      }
+    });
   }, [loadBootData]);
 
   // Apply theme cleanly to <html>
@@ -171,6 +176,30 @@ export default function App() {
     providers.find((p) => p.enabled) ??
     providers[0];
 
+  const handleConnectBackend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = backendUrlDraft.trim();
+    if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
+      notify('Enter a valid http:// or https:// backend URL.', 'error');
+      return;
+    }
+    setBackendUrl(cleaned);
+    if (tokenDraft.trim()) setAccessToken(tokenDraft);
+    const res = await api.checkBackend();
+    if (!res.reachable) {
+      notify('Could not reach a StudyOS backend at that URL.', 'error');
+      return;
+    }
+    setBackendUnreachable(false);
+    if (res.tokenRequired && !tokenDraft.trim()) {
+      setTokenRequired(true);
+      setTokenUnlocked(false);
+      return;
+    }
+    await loadBootData();
+    notify('Connected to StudyOS backend.', 'success');
+  };
+
   const handleUnlockToken = async (e: React.FormEvent) => {
     e.preventDefault();
     setAccessToken(tokenDraft);
@@ -179,6 +208,55 @@ export default function App() {
       notify('Invalid access token.', 'error');
     }
   };
+
+  if (backendUnreachable) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center p-4 bg-[#FAFAFA] dark:bg-[#0B0D10]">
+        <form
+          onSubmit={handleConnectBackend}
+          className="w-full max-w-md p-6 rounded-xl border border-neutral-200 dark:border-[#242B35] bg-white dark:bg-[#11151A] space-y-4"
+        >
+          <div className="space-y-1">
+            <h1 className="text-lg font-semibold font-display">Connect StudyOS Backend</h1>
+            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
+              This static page (such as GitHub Pages) hosts the StudyOS interface. Enter your running StudyOS backend URL (Render, Railway, Docker, or Tailscale) to connect your library, SQLite database, and AI providers.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs text-neutral-500 mb-1">Backend server URL</label>
+            <input
+              type="url"
+              required
+              value={backendUrlDraft}
+              onChange={(e) => setBackendUrlDraft(e.target.value)}
+              placeholder="https://your-studyos-backend.example.com"
+              className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-neutral-200 dark:border-[#2A313C] bg-transparent font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-neutral-500 mb-1">Access token (optional)</label>
+            <input
+              type="password"
+              value={tokenDraft}
+              onChange={(e) => setTokenDraft(e.target.value)}
+              placeholder="Only if STUDYOS_ACCESS_TOKEN is set"
+              className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-neutral-200 dark:border-[#2A313C] bg-transparent"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[44px] rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
+          >
+            Connect Workspace
+          </button>
+          <p className="text-xs text-neutral-500 leading-relaxed">
+            Ensure your backend includes this site&apos;s origin in <code className="font-mono">STUDYOS_ALLOWED_ORIGINS</code>.
+          </p>
+        </form>
+        <ToastHost toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
+      </div>
+    );
+  }
 
   if (tokenRequired && !tokenUnlocked) {
     return (

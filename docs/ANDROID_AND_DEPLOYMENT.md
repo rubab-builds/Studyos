@@ -34,6 +34,26 @@ StudyOS is designed mobile-first for Chrome on Android smartphones:
 
 ---
 
+## GitHub Actions & GitHub Pages Link
+
+This repository includes two workflows in `.github/workflows/`:
+- **`ci.yml`** — runs TypeScript checking (`npm run lint`) and production build (`npm run build`) on every push and pull request.
+- **`pages.yml`** — builds the static frontend with `VITE_BASE_PATH=/<repo>/` and publishes it to **GitHub Pages** (`https://<username>.github.io/<repo>/`).
+
+To turn on your live GitHub link:
+1. Push this repo to GitHub.
+2. Open **Repository → Settings → Pages**.
+3. Under **Build and deployment → Source**, select **GitHub Actions**.
+4. Open the **Actions** tab and run **Deploy to GitHub Pages** (or push to `main`).
+5. Your live frontend URL will appear in the workflow output and **Settings → Pages**.
+
+Because GitHub Pages only hosts static frontend files, it cannot run SQLite or the Express API itself:
+- Run the full backend anywhere using the included `Dockerfile` (Render, Railway, Fly.io, or your PC + Tailscale).
+- Set `STUDYOS_ALLOWED_ORIGINS=https://<username>.github.io` on the backend.
+- Open your GitHub Pages link on Android Chrome, paste your backend URL into the **Connect StudyOS Backend** prompt (plus your `STUDYOS_ACCESS_TOKEN` if enabled), and tap **Connect Workspace**.
+
+---
+
 ## Deployment & Remote Access Security
 
 ### Local / Private Network Only
